@@ -94,6 +94,8 @@ Every endpoint below links to its full section. All require a Bearer token excep
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | [`/v1/family`](#get-v1family--my-family) | My family, members, background image |
+| `POST` | [`/v1/family/invite`](#post-v1familyinvite--create-an-invite-code) | One-time code to invite someone into my family |
+| `POST` | [`/v1/family/join`](#post-v1familyjoin--join-a-family-with-a-code) | Redeem an invite code and move into that family |
 
 ### Setting
 
@@ -1063,6 +1065,71 @@ It is `null` when the family has no background image, and also `null` — rather
 |--------|------|
 | `401 Unauthorized` | No / invalid token, or the user row no longer exists |
 | `404 Not Found` | The family row no longer exists |
+
+### `POST /v1/family/invite` — create an invite code
+
+_Authenticated._ Issues a one-time code that lets another user join the caller's family. There is no email service, so the caller shares the code out of band. No request body.
+
+**Response** `200 OK`
+
+```json
+{
+  "code": "K7QM2XPA",
+  "expiresAt": "2026-10-04T18:21:07.512Z"
+}
+```
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `code` | string | 8 characters from `A–Z` and `2–9`, without the look-alikes `0 O 1 I` |
+| `expiresAt` | timestamp | 24 hours after issue. The code also stops working once it is redeemed |
+
+Any member can issue codes, and several can be live at once. Codes are stored in Redis (`family:invite:{code}`), not in the database.
+
+**Errors**
+
+| Status | When |
+|--------|------|
+| `401 Unauthorized` | No / invalid token, or the user row no longer exists |
+| `503 Service Unavailable` | Redis is unreachable |
+
+### `POST /v1/family/join` — join a family with a code
+
+_Authenticated._ Redeems an invite code and moves the caller into the code's family. A code can be used **once**.
+
+**Request**
+
+```
+POST /api/v1/family/join
+Authorization: Bearer <jwt>
+Content-Type: application/json
+
+{ "code": "K7QM2XPA" }
+```
+
+The code is trimmed and upper-cased, so `" k7qm2xpa "` is accepted.
+
+**Response** `200 OK`: the family the caller now belongs to, in the same shape as [`GET /v1/family`](#get-v1family--my-family).
+
+**Effects on the caller's previous family**
+
+- The caller's favorites and likes on the old family's recipes are removed.
+- Recipes the caller wrote **stay** with the old family, because recipes are family-owned.
+- If the caller was the **last member**, the old family is **deleted with all its data**: recipes (with steps, images, favorites, likes and shopping-list rows), ingredients and embeddings. Stored image files are not deleted.
+
+All of this happens in one transaction.
+
+**Errors**
+
+| Status | When |
+|--------|------|
+| `400 Bad Request` | Missing body or blank `code` |
+| `401 Unauthorized` | No / invalid token, or the user row no longer exists |
+| `404 Not Found` | Code is unknown, expired, already used, or its family no longer exists. These cases are deliberately indistinguishable |
+| `409 Conflict` | The caller is already in that family. The code is **not** consumed |
+| `503 Service Unavailable` | Redis is unreachable |
+
+A code is consumed before the database work. If that work fails, the code stays used and the inviter must issue a new one.
 
 ### `GET /v1/setting` — read settings
 

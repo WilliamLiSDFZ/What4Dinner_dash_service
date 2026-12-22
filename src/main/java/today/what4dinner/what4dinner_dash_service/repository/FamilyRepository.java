@@ -6,6 +6,7 @@ import org.springframework.data.jdbc.repository.query.Query;
 import org.springframework.data.repository.CrudRepository;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -29,4 +30,43 @@ public interface FamilyRepository extends CrudRepository<Family, UUID> {
     void updateSettings(@Param("familyId") UUID familyId,
                         @Param("timezone") String timezone,
                         @Param("currencyUnit") String currencyUnit);
+
+    /**
+     * Row-locks the family for the rest of the transaction. Used when a member leaves, so
+     * two last members leaving at once cannot each see the other still present and leave
+     * an empty family behind.
+     */
+    @Query("SELECT id FROM family WHERE id = :familyId FOR UPDATE")
+    Optional<UUID> lockById(@Param("familyId") UUID familyId);
+
+    /**
+     * {@code embeddings} has no foreign key (polymorphic {@code owner_id}), so nothing
+     * cascades to it — it must be cleared explicitly, before the owners are deleted.
+     */
+    @Modifying
+    @Query("""
+            DELETE FROM embeddings
+            WHERE (owner_type = 'recipe'
+                   AND owner_id IN (SELECT id FROM recipes WHERE family_id = :familyId))
+               OR (owner_type = 'ingredient'
+                   AND owner_id IN (SELECT id FROM ingredients WHERE family_id = :familyId))
+            """)
+    void deleteEmbeddingsByFamilyId(@Param("familyId") UUID familyId);
+
+    /**
+     * Cascades to steps, step ingredients, images, recipe ingredients, tags, favorites,
+     * likes and shopping-list rows.
+     */
+    @Modifying
+    @Query("DELETE FROM recipes WHERE family_id = :familyId")
+    void deleteRecipesByFamilyId(@Param("familyId") UUID familyId);
+
+    /** Must run after {@link #deleteRecipesByFamilyId}, which removes every reference to these rows. */
+    @Modifying
+    @Query("DELETE FROM ingredients WHERE family_id = :familyId")
+    void deleteIngredientsByFamilyId(@Param("familyId") UUID familyId);
+
+    @Modifying
+    @Query("DELETE FROM family WHERE id = :familyId")
+    void deleteFamilyById(@Param("familyId") UUID familyId);
 }
